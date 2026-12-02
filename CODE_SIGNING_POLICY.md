@@ -1,5 +1,13 @@
-# Code Signing Policy (proposed)
+# Code Signing Policy
 
-Status: SignPath Foundation approval has not been obtained. The proposed service is free code signing provided by SignPath.io, certificate by SignPath Foundation, subject to their acceptance and conditions. See https://signpath.org/terms and https://docs.signpath.io/trusted-build-systems/github .
+The current Windows release is unsigned. The project intends to use free code signing provided by SignPath.io, with a certificate from the SignPath Foundation, if the Foundation accepts its application. [SignPath Foundation terms](https://signpath.org/terms)
 
-The intended policy is that only binaries built automatically from the reviewed source of the public MarketLens Companion GitHub repository may be submitted. Release approval is manual. All maintainers must use MFA. External pull requests must be reviewed before merging; signing credentials must not be accessible in untrusted pull-request builds. The maintainers must identify actual authors, reviewers and approvers (link to the real repository permission groups) before applying. Do not claim a signed release until the exact artifact has been returned by the approved signing pipeline and Authenticode verification passes. See [Privacy Policy](PRIVACY.md).
+## Roles
+
+The project maintainer serves as author, reviewer of external contributions, and approver of signing requests. Maintainers must use multi-factor authentication on GitHub and SignPath. [zwoshos](https://github.com/zwoshos)
+
+## Release approval
+
+Only artifacts built by GitHub Actions from reviewed source in the public release repository may be submitted for signing. The maintainer reviews external contributions before merging them and manually approves each signing request. Signing credentials are restricted to trusted release workflows. The returned artifact must pass Authenticode verification before it is published as signed. [Public release repository](https://github.com/zwoshos/MarketLens-Companion-Releases)
+
+The privacy policy explains the Companion's network requests and use of local data. [Privacy Policy](PRIVACY.md)

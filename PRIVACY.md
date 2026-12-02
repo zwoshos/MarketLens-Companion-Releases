@@ -1,3 +1,17 @@
-# Privacy Policy (draft)
+# Privacy Policy
 
-The Companion requests market catalogs, signed manifests and data packages from the MarketLens data service. Requests include product, region, selected market/connected realm IDs and selected dataset features. Like any HTTPS connection, the service receives the source IP address and HTTP user agent. The application does not intentionally transmit character names, account credentials, inventory, auction transactions, local installation paths, addon lists or gameplay telemetry. Existing Retail realm detection may read local MarketLens SavedVariables to suggest realm selections; the file itself is not sent. The user may disable automatic checks separately for each product. The setup wizard displays the preselected Windows autostart setting and applies it when setup is saved. It can be turned off in setup or in Settings. Local settings and cache are stored on the device. The server operator must finalize the legal privacy notice including actual IP log retention, hosting provider, controller/contact information, and user rights before publication. Do not represent this draft as a final legal policy.
+## Market data requests
+
+MarketLens Companion requests market catalogs, signed manifests and data packages from `marketlens.wow-codex.de`. Depending on the request, it sends the selected product, region, market or connected realm IDs, and dataset features. The HTTPS connection also supplies the source IP address and HTTP user agent. The application does not send character names, account credentials, inventory, auction transactions, local installation paths, addon lists or gameplay telemetry.
+
+## Hosting and access logs
+
+The MarketLens data service uses IONOS SE for web hosting. IONOS states that it retains web hosting access data for eight weeks and stores IP addresses for this purpose in anonymized form. Access data supports the secure and reliable operation of the service and helps diagnose errors. The legal basis for processing personal data in access logs is legitimate interests under Article 6(1)(f) GDPR. [IONOS web hosting privacy information](https://www.ionos.de/hilfe/datenschutz/datenverarbeitung-durch-ihr-ionos-produktes/datenverarbeitung-durch-webhosting-produkte)
+
+## Local data and controls
+
+Settings and cached downloads are stored on the device. Retail realm detection can read local MarketLens SavedVariables to suggest realms. The file stays on the device. Automatic data checks can be disabled separately for each product. The setup wizard displays the Windows autostart selection before applying it when setup is saved. You can turn it off in setup or in Settings.
+
+## Controller and privacy rights
+
+The controller is the operator of WoW Codex. The WoW Codex privacy notice lists the controller's contact details and explains your privacy rights. [WoW Codex privacy notice](https://www.wow-codex.de/datenschutz)

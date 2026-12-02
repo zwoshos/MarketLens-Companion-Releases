@@ -4,7 +4,7 @@ MarketLens Companion installs market data for the MarketLens addons for World of
 
 ## Install on Windows
 
-Download the Windows x64 setup program and checksum from this repository's Releases page. Close World of Warcraft and any running Companion instance before installing. Choose Forever, Retail or both in the setup wizard, select your live game folder and choose the available markets. In the last step you can change automatic hourly updates, minimized Windows autostart and update notifications. Restart the game to load the installed market data.
+Download the Windows x64 setup program and checksum from [GitHub Releases](https://github.com/zwoshos/MarketLens-Companion-Releases/releases). Close World of Warcraft and any running Companion instance before installing. Choose Forever, Retail or both in the setup wizard, select your live game folder and choose the available markets. In the last step you can change automatic hourly updates, minimized Windows autostart and update notifications. Restart the game to load the installed market data.
 
 ## Uninstall
 
