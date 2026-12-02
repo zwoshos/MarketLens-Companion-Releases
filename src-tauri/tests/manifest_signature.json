@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "region": "eu",
+  "generatedAt": 1786991895,
+  "signatureAlgorithm": "Ed25519",
+  "publicKey": "da39OFwwlFB+N7j8pgXL8MiPLkL9HX2yAoM4I1z9HUo=",
+  "datasets": [
+    {
+      "id": "eu-commodities-current",
+      "feature": "current",
+      "schema": 1,
+      "version": 1,
+      "generatedAt": 1786991885,
+      "sourceUpdatedAt": 1786990869,
+      "itemCount": 11415,
+      "size": 114015,
+      "sha256": "fac34d9732dd937ccf701674ae264387d1a37bdf38f28d8609f6220331378324",
+      "format": "lua",
+      "compression": "gzip",
+      "url": "https://www.wow-codex.de/marketlens-data/v1/eu/commodities-current-1.lua.gz"
+    },
+    {
+      "id": "eu-commodities-history",
+      "feature": "history",
+      "schema": 1,
+      "version": 1,
+      "generatedAt": 1786991885,
+      "sourceUpdatedAt": 1786990869,
+      "itemCount": 11415,
+      "size": 78886,
+      "sha256": "4d7c89b2505cbecd6a41475f30c11b19a76480f37c607e2d93af94ed7a8c1aaf",
+      "format": "lua",
+      "compression": "gzip",
+      "url": "https://www.wow-codex.de/marketlens-data/v1/eu/commodities-history-1.lua.gz"
+    },
+    {
+      "id": "eu-cr-3686-current",
+      "feature": "current",
+      "schema": 1,
+      "version": 2,
+      "generatedAt": 1786991895,
+      "sourceUpdatedAt": 1786990861,
+      "itemCount": 37916,
+      "size": 363730,
+      "sha256": "6022ec49548bb147a53f2a6b982e899e9c792255ee3786db4795d0525093be75",
+      "format": "lua",
+      "compression": "gzip",
+      "url": "https://www.wow-codex.de/marketlens-data/v1/eu/connected-realms/3686-current-2.lua.gz"
+    },
+    {
+      "id": "eu-cr-3686-history",
+      "feature": "history",
+      "schema": 1,
+      "version": 2,
+      "generatedAt": 1786991895,
+      "sourceUpdatedAt": 1786990861,
+      "itemCount": 37916,
+      "size": 343600,
+      "sha256": "a1a28386f84b7536d71fec692db9e2cc2f37cdb49b1d7b9273b9af1bcfcf69d9",
+      "format": "lua",
+      "compression": "gzip",
+      "url": "https://www.wow-codex.de/marketlens-data/v1/eu/connected-realms/3686-history-2.lua.gz"
+    }
+  ],
+  "signature": "x8DqibrJLkJgjgJJcnajHsmfBuos61dt12pr8xJF2e5/ihC+BQYF2JdMNMiK9u5+dYgRqw0gvBwW3P/dY8YWCQ=="
+}
