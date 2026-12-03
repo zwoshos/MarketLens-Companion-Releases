@@ -1,7 +1,7 @@
 use crate::{
     constants::{API_BASE_URL, EMBEDDED_PUBLIC_KEY_B64},
     model::{AppStatePayload, Catalog, DetectedRealm, Settings, UpdateReport},
-    network::MarketLensClient,
+    network,
     security,
     settings,
     tray,
@@ -49,7 +49,6 @@ pub fn save_settings(app: AppHandle, mut incoming: Settings) -> Result<AppStateP
     settings.region = incoming.region;
     settings.selected_realms = incoming.selected_realms;
     settings.include_commodities = incoming.include_commodities;
-    settings.features = incoming.features;
     settings.auto_updates = incoming.auto_updates;
     settings.update_interval_minutes = incoming.update_interval_minutes;
     settings.start_with_windows = incoming.start_with_windows;
@@ -67,9 +66,6 @@ pub fn save_settings(app: AppHandle, mut incoming: Settings) -> Result<AppStateP
     } else { return Err("Select a Retail installation".into()); }
     }
 
-    if settings.setup_completed && !settings.features.current && !settings.features.history {
-        return Err("Mindestens ein Datentyp muss aktiviert bleiben.".to_string());
-    }
     if settings.setup_completed && !settings.include_commodities && settings.selected_realms.is_empty() {
         return Err("Mindestens Commodities oder ein Connected Realm muss ausgewählt sein.".to_string());
     }
@@ -118,26 +114,8 @@ pub fn detect_saved_realms(app: AppHandle, wow_path: Option<String>) -> Result<V
 }
 
 #[tauri::command]
-pub async fn fetch_catalog(app: AppHandle, region: String, wow_path: Option<String>) -> Result<Catalog, String> {
-    let region = region.trim().to_ascii_lowercase();
-    if region.is_empty() || !region.chars().all(|character| character.is_ascii_alphabetic()) {
-        return Err("Ungültige Region.".to_string());
-    }
-    let preferred_schema = wow_path.or_else(|| settings::load(&app).ok().and_then(|current| current.wow_path))
-        .and_then(|path| wow::normalize_wow_path(&path).ok())
-        .map(|retail| wow::preferred_data_schema(&retail))
-        .unwrap_or(crate::constants::FALLBACK_DATA_SCHEMA);
-
-    let client = MarketLensClient::new()?;
-    match client.fetch_catalog(&region, preferred_schema).await {
-        Ok(catalog) => Ok(catalog),
-        Err(error) if preferred_schema > crate::constants::FALLBACK_DATA_SCHEMA => {
-            client.fetch_catalog(&region, crate::constants::FALLBACK_DATA_SCHEMA).await.map_err(|fallback| {
-                format!("{error} Fallback auf Schema 1 ebenfalls fehlgeschlagen: {fallback}")
-            })
-        }
-        Err(error) => Err(error),
-    }
+pub async fn fetch_catalog(region: String) -> Result<Catalog, String> {
+    network::fetch_catalog(&region).await
 }
 
 #[tauri::command]

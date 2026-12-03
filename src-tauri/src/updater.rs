@@ -1,7 +1,5 @@
-use crate::{installer, model::{UpdateEvent, UpdateReport}, network::MarketLensClient, settings, tray, wow};
+use crate::{installer, market_v2::{self, Product}, model::{UpdateEvent, UpdateReport}, settings, tray, wow};
 use std::{
-    collections::HashMap,
-    path::PathBuf,
     sync::{atomic::{AtomicI64, Ordering}, Arc},
     time::Duration,
 };
@@ -78,114 +76,41 @@ async fn run_update_inner(app: &AppHandle) -> Result<UpdateReport, String> {
     current.wow_path = Some(retail_path.to_string_lossy().to_string());
 
     emit(app, "manifest", "Signiertes MarketLens-Manifest wird geprüft…", None, 0, 0);
-    let client = MarketLensClient::new()?;
-    let data_schema = wow::preferred_data_schema(&retail_path);
-    let manifest = client.fetch_manifest(&current, data_schema).await?;
-    let descriptors = installer::select_descriptors(&manifest, &current)?;
+    let mut markets: Vec<_> = current.selected_realms.iter().map(|id| format!("{}:cr:{id}", current.region)).collect();
+    if current.include_commodities {
+        markets.push(format!("{}:commodities", current.region));
+    }
     let addon_dir = wow::checked_data_addon_dir(&retail_path)?;
+    let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("retail-datasets");
+    let downloaded = market_v2::download(cache, Product::Retail, &current.region, &markets).await
+        .map_err(|e| format!("Retail-Marktdaten: {e}"))?;
+    let count = downloaded.manifest.datasets.len();
+    let source_updated_at = downloaded.manifest.datasets.iter().map(|d| d.source_updated_at).min().ok_or("Empty Retail manifest")?;
+    let reused = downloaded.reused;
+    let bytes_downloaded = downloaded.downloaded_bytes;
+    let mut persisted = settings::load(app)?;
 
-    let mut staged: HashMap<String, PathBuf> = HashMap::new();
-    let mut staging_dir: Option<PathBuf> = None;
-    let mut downloaded = 0usize;
-    let mut reused = 0usize;
-    let mut bytes_downloaded = 0u64;
-
-    for (index, descriptor) in descriptors.iter().enumerate() {
-        if installer::is_reusable(&current, descriptor, &addon_dir) {
-            reused += 1;
-            emit(
-                app,
-                "download",
-                "Unverändertes Dataset wird weiterverwendet.",
-                Some(descriptor.id.clone()),
-                index + 1,
-                descriptors.len(),
-            );
-            continue;
-        }
-
-        emit(
-            app,
-            "download",
-            "Dataset wird von MarketLens geladen und geprüft…",
-            Some(descriptor.id.clone()),
-            index,
-            descriptors.len(),
-        );
-        let compressed = client.download_dataset(descriptor).await?;
-        bytes_downloaded += compressed.len() as u64;
-        let staging = match &staging_dir {
-            Some(path) => path.clone(),
-            None => {
-                let created = installer::create_staging_dir(&addon_dir)?;
-                staging_dir = Some(created.clone());
-                created
-            }
-        };
-        let staged_path = match installer::stage_dataset(&staging, descriptor, &compressed) {
-            Ok(path) => path,
-            Err(error) => {
-                if let Some(path) = &staging_dir {
-                    installer::cleanup_staging(path);
-                }
-                return Err(error);
-            }
-        };
-        staged.insert(descriptor.id.clone(), staged_path);
-        downloaded += 1;
-        emit(
-            app,
-            "download",
-            "Dataset erfolgreich verifiziert.",
-            Some(descriptor.id.clone()),
-            index + 1,
-            descriptors.len(),
-        );
-    }
-
-    let healthy = installer::installation_healthy(&current, &addon_dir, &descriptors, manifest.schema);
-    let needs_activation = downloaded > 0 || !healthy;
-    let previous_ids: std::collections::HashSet<String> = current.installed.keys().cloned().collect();
-    let desired_ids: std::collections::HashSet<String> = descriptors.iter().map(|item| item.id.clone()).collect();
-    let selection_changed = previous_ids != desired_ids;
-
-    let (removed, installed_path) = if needs_activation || selection_changed {
-        emit(app, "install", "MarketLens_Data wird atomar aktiviert…", None, 0, descriptors.len());
-        let outcome = match installer::commit(&retail_path, &current, &manifest, &descriptors, &staged) {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                if let Some(path) = &staging_dir {
-                    installer::cleanup_staging(path);
-                }
-                return Err(error);
-            }
-        };
-        current.installed = outcome.installed;
-        (outcome.removed_count, outcome.installed_path)
-    } else {
-        (0, addon_dir.clone())
-    };
-
-    if let Some(path) = &staging_dir {
-        installer::cleanup_staging(path);
-    }
+    emit(app, "install", "MarketLens_Data wird atomar aktiviert…", None, count, count);
+    let mut outcome = installer::install(addon_dir.clone(), &downloaded, &current.installed)?;
 
     let now = chrono::Utc::now().timestamp();
-    let source_updated_at = descriptors.iter().map(|descriptor| descriptor.source_updated_at).max().unwrap_or(0);
-
-    // A download can take a while. Merge runtime/install results into the latest
-    // persisted user settings instead of overwriting changes made while it ran.
-    let installed_state = current.installed.clone();
-    let mut persisted = settings::load(app)?;
-    persisted.installed = installed_state;
+    // Keep application preferences separate from the installed dataset state.
+    persisted.installed = std::mem::take(&mut outcome.installed);
     persisted.last_update_at = Some(now);
     persisted.last_source_update_at = (source_updated_at > 0).then_some(source_updated_at);
     persisted.last_error = None;
-    settings::save(app, &persisted)?;
+    if let Err(error) = settings::save(app, &persisted) {
+        if let Err(rollback) = outcome.rollback() {
+            return Err(format!("{error}; could not restore the previous Retail data addon: {rollback}"));
+        }
+        return Err(error);
+    }
+    outcome.finish();
+    downloaded.prune_cache();
     tray::sync(app, &persisted);
 
     let wow_running = wow::is_wow_running();
-    if persisted.notifications && (downloaded > 0 || selection_changed || !healthy) {
+    if persisted.notifications && outcome.changed {
         let body = if wow_running {
             if persisted.language == "en" {
                 "Market data updated. Use /reload in World of Warcraft to load the new data."
@@ -206,14 +131,14 @@ async fn run_update_inner(app: &AppHandle) -> Result<UpdateReport, String> {
     }
 
     Ok(UpdateReport {
-        changed: downloaded > 0 || selection_changed || !healthy,
-        downloaded_datasets: downloaded,
+        changed: outcome.changed,
+        downloaded_datasets: count - reused,
         reused_datasets: reused,
-        removed_datasets: removed,
+        removed_datasets: outcome.removed_count,
         bytes_downloaded,
-        installed_datasets: descriptors.len(),
-        installed_path: installed_path.to_string_lossy().to_string(),
-        generated_at: manifest.generated_at,
+        installed_datasets: count,
+        installed_path: addon_dir.to_string_lossy().to_string(),
+        generated_at: downloaded.manifest.generated_at,
         source_updated_at,
         wow_running,
     })

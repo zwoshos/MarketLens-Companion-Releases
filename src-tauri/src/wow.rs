@@ -1,9 +1,9 @@
 use crate::{
-    constants::{DATA_ADDON_FOLDER, FALLBACK_DATA_SCHEMA, MAX_SUPPORTED_SCHEMA, MIN_SUPPORTED_SCHEMA},
+    constants::DATA_ADDON_FOLDER,
     model::DetectedRealm,
 };
 use regex::Regex;
-use std::{collections::BTreeMap, env, fs, path::{Path, PathBuf}, process::Command};
+use std::{collections::BTreeMap, env, fs, path::{Path, PathBuf}};
 
 pub fn normalize_wow_path(input: &str) -> Result<PathBuf, String> {
     let raw = PathBuf::from(input.trim().trim_matches('"'));
@@ -57,53 +57,6 @@ pub fn checked_data_addon_dir(retail_path: &Path) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-
-/// Select the newest dataset schema that both the installed MarketLens addon and
-/// this Companion can understand. Existing MarketLens versions declare schema 1
-/// in Core.lua; newer releases can additionally declare the supported data
-/// schema in their TOC. Missing/unknown addon metadata deliberately falls back
-/// to schema 1 so updating the Companion before the addon can never replace a
-/// working v1 MarketLens_Data installation with unreadable v2 data.
-pub fn preferred_data_schema(retail_path: &Path) -> u32 {
-    detected_marketlens_schema(retail_path)
-        .unwrap_or(FALLBACK_DATA_SCHEMA)
-        .clamp(MIN_SUPPORTED_SCHEMA, MAX_SUPPORTED_SCHEMA)
-}
-
-fn detected_marketlens_schema(retail_path: &Path) -> Option<u32> {
-    let addon_dir = retail_path.join("Interface").join("AddOns").join("MarketLens");
-
-    let toc = addon_dir.join("MarketLens.toc");
-    if let Ok(content) = fs::read_to_string(toc) {
-        for line in content.lines() {
-            let trimmed = line.trim();
-            for prefix in ["## X-MarketLens-Data-Schema:", "## X-MarketLens-Schema:"] {
-                if let Some(value) = trimmed.strip_prefix(prefix) {
-                    if let Ok(schema) = value.trim().parse::<u32>() {
-                        if schema > 0 {
-                            return Some(schema);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let core = addon_dir.join("Core.lua");
-    if let Ok(content) = fs::read_to_string(core) {
-        if let Ok(pattern) = Regex::new(r"(?m)\bSUPPORTED_SCHEMA\s*=\s*(\d+)") {
-            if let Some(capture) = pattern.captures(&content) {
-                if let Some(schema) = capture.get(1).and_then(|value| value.as_str().parse::<u32>().ok()) {
-                    if schema > 0 {
-                        return Some(schema);
-                    }
-                }
-            }
-        }
-    }
-
-    None
-}
 
 pub(crate) fn installation_candidates() -> Vec<PathBuf> {
     registry_candidates().into_iter().chain(common_candidates()).collect()
@@ -213,25 +166,6 @@ pub fn detect_saved_realms(retail_path: &Path) -> Result<Vec<DetectedRealm>, Str
     Ok(realms.into_values().collect())
 }
 
-pub fn read_interface_version(retail_path: &Path) -> String {
-    let toc = retail_path.join("Interface").join("AddOns").join("MarketLens").join("MarketLens.toc");
-    let Ok(content) = fs::read_to_string(toc) else {
-        return crate::constants::FALLBACK_WOW_INTERFACE.to_string();
-    };
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if let Some(value) = trimmed.strip_prefix("## Interface:") {
-            let first = value.split(',').next().unwrap_or_default().trim();
-            if !first.is_empty() && first.chars().all(|character| character.is_ascii_digit()) {
-                return first.to_string();
-            }
-        }
-    }
-
-    crate::constants::FALLBACK_WOW_INTERFACE.to_string()
-}
-
 fn common_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
 
@@ -261,7 +195,7 @@ fn registry_candidates() -> Vec<PathBuf> {
             r"HKCU\SOFTWARE\Blizzard Entertainment\World of Warcraft",
         ];
         let mut result = Vec::new();
-        use std::os::windows::process::CommandExt;
+        use std::{os::windows::process::CommandExt, process::Command};
         const CREATE_NO_WINDOW: u32 = 0x08000000;
 
         for key in keys {
@@ -318,50 +252,20 @@ fn canonical_or_original(path: PathBuf) -> PathBuf {
     { canonical }
 }
 
-
 #[cfg(test)]
-mod schema_tests {
+mod tests {
     use super::*;
 
-    fn test_retail() -> PathBuf {
-        let path = std::env::temp_dir().join(format!("marketlens-companion-schema-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(path.join("Interface/AddOns/MarketLens")).unwrap();
-        path
-    }
-
     #[test]
-    fn schema_defaults_to_v1_without_addon_declaration() {
-        let retail = test_retail();
-        assert_eq!(preferred_data_schema(&retail), 1);
-        let _ = fs::remove_dir_all(retail);
-    }
-
-    #[test]
-    fn schema_is_detected_from_existing_core_lua() {
-        let retail = test_retail();
-        fs::write(
-            retail.join("Interface/AddOns/MarketLens/Core.lua"),
-            "local _, ns = ...\nns.SUPPORTED_SCHEMA = 2\n",
-        )
-        .unwrap();
-        assert_eq!(preferred_data_schema(&retail), 2);
-        let _ = fs::remove_dir_all(retail);
-    }
-
-    #[test]
-    fn toc_schema_takes_precedence_and_is_clamped_to_companion_maximum() {
-        let retail = test_retail();
-        fs::write(
-            retail.join("Interface/AddOns/MarketLens/MarketLens.toc"),
-            "## Interface: 120100\n## X-MarketLens-Data-Schema: 99\n",
-        )
-        .unwrap();
-        fs::write(
-            retail.join("Interface/AddOns/MarketLens/Core.lua"),
-            "ns.SUPPORTED_SCHEMA = 1\n",
-        )
-        .unwrap();
-        assert_eq!(preferred_data_schema(&retail), MAX_SUPPORTED_SCHEMA);
-        let _ = fs::remove_dir_all(retail);
+    fn retail_installation_cannot_resolve_to_forever() {
+        let parent = std::env::temp_dir().join(format!("marketlens-installation-{}", uuid::Uuid::new_v4()));
+        for folder in ["_retail_", "_forever_"] {
+            let root = parent.join(folder);
+            fs::create_dir_all(root.join("Interface")).unwrap();
+            fs::write(root.join("Wow.exe"), []).unwrap();
+        }
+        assert!(normalize_wow_path(&parent.join("_forever_").to_string_lossy()).is_err());
+        assert!(normalize_wow_path(&parent.to_string_lossy()).unwrap().ends_with("_retail_"));
+        fs::remove_dir_all(&parent).unwrap();
     }
 }

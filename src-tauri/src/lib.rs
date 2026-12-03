@@ -2,6 +2,7 @@ mod addon_branding;
 pub mod commands;
 pub mod forever;
 mod forever_lua;
+mod market_v2;
 pub mod constants;
 pub mod installer;
 pub mod model;

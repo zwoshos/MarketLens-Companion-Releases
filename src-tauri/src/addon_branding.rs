@@ -20,9 +20,6 @@ impl Branding {
     pub fn toc_lines(&self) -> String {
         format!("## Title: {}\n## IconTexture: {}\n", self.title, self.icon)
     }
-    pub fn matches_toc(&self, toc: &str) -> bool {
-        field(toc, "Title") == Some(self.title.as_str()) && field(toc, "IconTexture") == Some(self.icon.as_str())
-    }
 }
 fn field<'a>(toc: &'a str, name: &str) -> Option<&'a str> {
     toc.lines().find_map(|line| {

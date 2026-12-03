@@ -13,7 +13,7 @@ export const backend = {
   detectWowPaths: () => invoke<string[]>('detect_wow_paths'),
   normalizeWowPath: (path: string) => invoke<string>('normalize_wow_path', { path }),
   detectSavedRealms: () => invoke<DetectedRealm[]>('detect_saved_realms'),
-  fetchCatalog: (region: string, wowPath?: string | null) => invoke<Catalog>('fetch_catalog', { region, wowPath: wowPath ?? null }),
+  fetchCatalog: (region: string) => invoke<Catalog>('fetch_catalog', { region }),
   updateNow: () => invoke<UpdateReport>('update_now'),
   openDataFolder: () => invoke<void>('open_data_folder'),
 };

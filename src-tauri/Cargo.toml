@@ -1,6 +1,6 @@
 [package]
 name = "marketlens-companion"
-version = "2.0.0"
+version = "2.0.1"
 description = "MarketLens Companion for World of Warcraft market data"
 authors = ["MarketLens"]
 edition = "2021"

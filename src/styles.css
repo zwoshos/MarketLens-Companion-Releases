@@ -18,6 +18,34 @@
   font-size: 12px;
 }
 
+.update-notice {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+
+.update-notice-body {
+  overflow: hidden;
+}
+
+.update-notice-body .notice {
+  margin-bottom: 16px;
+}
+
+.update-notice-leave-active {
+  transition: opacity 250ms ease, grid-template-rows 250ms ease;
+}
+
+.update-notice-leave-to {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-notice-leave-active {
+    transition: none;
+  }
+}
+
 .app-footer a {
   color: var(--accent);
   text-decoration: none;

@@ -1,219 +1,113 @@
 use crate::{
-    constants::{schema_supported, API_BASE_URL, MAX_API_JSON_BYTES, MAX_COMPRESSED_DATASET_BYTES, USER_AGENT},
-    model::{Catalog, DatasetDescriptor, Manifest, Settings},
-    security,
+    market_v2::{self, Product},
+    model::{Catalog, CatalogCommodity, CatalogConnectedRealm, CatalogRealm, CatalogRegion, DatasetDescriptor},
 };
-use reqwest::{header, redirect::Policy, Client, Url};
-use std::time::Duration;
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-#[derive(Clone)]
-pub struct MarketLensClient {
-    api_client: Client,
-    dataset_client: Client,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetailCatalog {
+    markets: Vec<RetailMarket>,
+    connected_realms: Vec<ConnectedRealm>,
 }
 
-impl MarketLensClient {
-    pub fn new() -> Result<Self, String> {
-        let api_client = Client::builder()
-            .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(120))
-            .redirect(Policy::none())
-            .build()
-            .map_err(|error| format!("HTTP-Client konnte nicht erstellt werden: {error}"))?;
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetailMarket {
+    key: String,
+    available: bool,
+    dataset: Option<DatasetDescriptor>,
+    connected_realm_id: Option<u64>,
+}
 
-        // Dataset hashes are calculated over the compressed .lua.gz bytes. Keep the
-        // transport client from transparently decoding Content-Encoding so SHA-256,
-        // manifest size and the bytes written to the staging pipeline stay identical.
-        let dataset_client = Client::builder()
-            .user_agent(USER_AGENT)
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(120))
-            .redirect(Policy::none())
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd()
-            .build()
-            .map_err(|error| format!("Dataset-HTTP-Client konnte nicht erstellt werden: {error}"))?;
+#[derive(Deserialize)]
+struct ConnectedRealm {
+    id: u64,
+    name: Option<String>,
+    market: Option<String>,
+    realms: Vec<CatalogRealm>,
+}
 
-        Ok(Self { api_client, dataset_client })
-    }
+pub async fn fetch_catalog(region: &str) -> Result<Catalog, String> {
+    catalog_from_value(region, market_v2::catalog(Product::Retail, region).await?)
+}
 
-    pub async fn fetch_catalog(&self, region: &str, schema: u32) -> Result<Catalog, String> {
-        ensure_supported_schema(schema)?;
-        let mut url = Url::parse(&format!("{API_BASE_URL}/api/marketlens/retail/v{schema}/catalog.php"))
-            .map_err(|error| format!("Ungültige Catalog-URL: {error}"))?;
-        url.query_pairs_mut().append_pair("region", region);
-
-        let mut response = self
-            .api_client
-            .get(url)
-            .header(header::ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(|error| format!("MarketLens-Katalog konnte nicht geladen werden: {error}"))?;
-
-        let status = response.status();
-        if !status.is_success() {
-            return Err(format!("MarketLens-Katalog antwortete mit HTTP {status}."));
-        }
-
-        if response.content_length().is_some_and(|length| length > MAX_API_JSON_BYTES) {
-            return Err("MarketLens-Katalog ist unerwartet groß.".to_string());
-        }
-        let bytes = read_bounded(&mut response, MAX_API_JSON_BYTES).await?;
-        if bytes.len() as u64 > MAX_API_JSON_BYTES {
-            return Err("MarketLens-Katalog überschreitet das maximale Größenlimit.".to_string());
-        }
-        let catalog = serde_json::from_slice::<Catalog>(&bytes)
-            .map_err(|error| format!("MarketLens-Katalog ist ungültig: {error}"))?;
-        if catalog.schema != schema {
-            return Err(format!(
-                "Catalog-Schema {} stimmt nicht mit dem angeforderten Schema {schema} überein.",
-                catalog.schema
-            ));
-        }
-        Ok(catalog)
-    }
-
-    pub async fn fetch_manifest(&self, settings: &Settings, schema: u32) -> Result<Manifest, String> {
-        ensure_supported_schema(schema)?;
-        if !settings.features.current && !settings.features.history {
-            return Err("Mindestens ein Datentyp muss ausgewählt sein.".to_string());
-        }
-
-        let mut url = Url::parse(&format!("{API_BASE_URL}/api/marketlens/retail/v{schema}/manifest.php"))
-            .map_err(|error| format!("Ungültige Manifest-URL: {error}"))?;
+fn catalog_from_value(region: &str, value: serde_json::Value) -> Result<Catalog, String> {
+    let catalog: RetailCatalog = serde_json::from_value(value).map_err(|e| format!("Retail-Katalog ist ungültig: {e}"))?;
+    let mut markets = BTreeMap::new();
+    let mut generated_at = 0;
+    for market in catalog.markets {
+        let expected = market.connected_realm_id.map_or_else(|| format!("{region}:commodities"), |id| format!("{region}:cr:{id}"));
+        if market.key != expected || !Product::Retail.accepts_market(region, &market.key)
+            || market.dataset.is_some() != market.available
         {
-            let mut query = url.query_pairs_mut();
-            query.append_pair("region", &settings.region);
-            if !settings.selected_realms.is_empty() {
-                let realms = settings
-                    .selected_realms
-                    .iter()
-                    .map(u64::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",");
-                query.append_pair("realms", &realms);
+            return Err("Invalid Retail catalog market".into());
+        }
+        if let Some(dataset) = &market.dataset {
+            if dataset.id != market.key {
+                return Err("Retail catalog market does not match its dataset".into());
             }
-            let mut features = Vec::new();
-            if settings.features.current {
-                features.push("current");
-            }
-            if settings.features.history {
-                features.push("history");
-            }
-            query.append_pair("features", &features.join(","));
+            market_v2::package_url(Product::Retail, region, dataset)?;
+            generated_at = generated_at.max(dataset.generated_at);
         }
-
-        let mut response = self
-            .api_client
-            .get(url)
-            .header(header::ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(|error| format!("MarketLens-Manifest konnte nicht geladen werden: {error}"))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(format!("MarketLens-Manifest antwortete mit HTTP {status}."));
+        if markets.insert(market.key.clone(), market).is_some() {
+            return Err("Duplicate Retail catalog market".into());
         }
-
-        if response.content_length().is_some_and(|length| length > MAX_API_JSON_BYTES) {
-            return Err("MarketLens-Manifest ist unerwartet groß.".to_string());
-        }
-        let bytes = read_bounded(&mut response, MAX_API_JSON_BYTES).await?;
-        if bytes.len() as u64 > MAX_API_JSON_BYTES {
-            return Err("MarketLens-Manifest überschreitet das maximale Größenlimit.".to_string());
-        }
-        let manifest = security::verify_manifest_bytes(&bytes, schema)?;
-        if manifest.region != settings.region { return Err("Manifest region mismatch.".into()); }
-        let raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
-        if raw.get("product").and_then(serde_json::Value::as_str)!=Some("retail") { return Err("Manifest product mismatch.".into()); }
-        Ok(manifest)
     }
 
-    pub async fn download_dataset(&self, descriptor: &DatasetDescriptor) -> Result<Vec<u8>, String> {
-        validate_descriptor(descriptor)?;
-        let url = Url::parse(&descriptor.url)
-            .map_err(|error| format!("Dataset-URL ist ungültig: {error}"))?;
-        let allowed_path = format!("/marketlens-data/v{}/", descriptor.schema);
-        if url.scheme() != "https"
-            || url.host_str() != Some("marketlens.wow-codex.de")
-            || url.port_or_known_default() != Some(443)
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || !url.path().starts_with(&allowed_path)
-        {
-            return Err(format!("Dataset {} verweist nicht auf einen erlaubten MarketLens-Dataset-Pfad.", descriptor.id));
+    let mut realm_ids = BTreeSet::new();
+    let mut member_ids = BTreeSet::new();
+    let mut groups = Vec::new();
+    for group in catalog.connected_realms {
+        if group.id == 0 || !realm_ids.insert(group.id) || group.realms.iter().any(|r| r.id == 0 || !member_ids.insert(r.id)) {
+            return Err("Duplicate or invalid Retail realm mapping".into());
         }
-
-        let mut response = self
-            .dataset_client
-            .get(url)
-            .header(header::ACCEPT, "application/octet-stream")
-            .header(header::ACCEPT_ENCODING, "identity")
-            .send()
-            .await
-            .map_err(|error| format!("Dataset {} konnte nicht geladen werden: {error}", descriptor.id))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(format!("Dataset {} antwortete mit HTTP {status}.", descriptor.id));
-        }
-
-        if let Some(length) = response.content_length() {
-            if length > MAX_COMPRESSED_DATASET_BYTES {
-                return Err(format!("Dataset {} ist unerwartet groß ({length} Bytes).", descriptor.id));
+        let market = match group.market {
+            Some(key) => {
+                if key != format!("{region}:cr:{}", group.id) {
+                    return Err("Invalid Retail realm market mapping".into());
+                }
+                Some(markets.remove(&key).ok_or("Unknown Retail realm market")?)
             }
-        }
-
-        let bytes = read_bounded(&mut response, MAX_COMPRESSED_DATASET_BYTES).await?;
-        if bytes.len() as u64 > MAX_COMPRESSED_DATASET_BYTES {
-            return Err(format!("Dataset {} überschreitet das maximale Download-Limit.", descriptor.id));
-        }
-        if descriptor.size > 0 && bytes.len() as u64 != descriptor.size {
-            return Err(format!(
-                "Dataset {} hat eine unerwartete Größe. Manifest: {} Bytes, Download: {} Bytes.",
-                descriptor.id,
-                descriptor.size,
-                bytes.len()
-            ));
-        }
-        security::verify_sha256(&bytes, &descriptor.sha256)?;
-        Ok(bytes.to_vec())
+            None => None,
+        };
+        groups.push(CatalogConnectedRealm {
+            id: group.id, name: group.name, realms: group.realms,
+            available: market.as_ref().is_some_and(|m| m.available),
+            datasets: market.and_then(|m| m.dataset).into_iter().collect(),
+        });
     }
+    if markets.values().any(|m| m.available && m.connected_realm_id.is_some()) {
+        return Err("Retail catalog has an available market without realm mapping".into());
+    }
+    let commodities = markets.remove(&format!("{region}:commodities")).map(|m| CatalogCommodity {
+        available: m.available,
+        source_updated_at: m.dataset.as_ref().map_or(0, |d| d.source_updated_at),
+        datasets: m.dataset.into_iter().collect(),
+    });
+    let regions = HashMap::from([(region.to_string(), CatalogRegion { commodities, connected_realms: groups })]);
+    Ok(Catalog { schema: 2, generated_at, regions })
 }
 
-pub fn validate_descriptor(descriptor: &DatasetDescriptor) -> Result<(), String> {
-    ensure_supported_schema(descriptor.schema)?;
-    if descriptor.format != "lua" {
-        return Err(format!("Dataset {} verwendet das nicht unterstützte Format {}.", descriptor.id, descriptor.format));
-    }
-    if descriptor.compression != "gzip" {
-        return Err(format!("Dataset {} verwendet die nicht unterstützte Kompression {}.", descriptor.id, descriptor.compression));
-    }
-    if descriptor.size > MAX_COMPRESSED_DATASET_BYTES {
-        return Err(format!("Dataset {} ist laut Manifest zu groß.", descriptor.id));
-    }
-    if descriptor.sha256.len() != 64 || !descriptor.sha256.chars().all(|character| character.is_ascii_hexdigit()) {
-        return Err(format!("Dataset {} enthält keinen gültigen SHA-256-Wert.", descriptor.id));
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
 
-fn ensure_supported_schema(schema: u32) -> Result<(), String> {
-    if schema_supported(schema) {
-        Ok(())
-    } else {
-        Err(format!("Nicht unterstütztes MarketLens-Datenschema {schema}."))
+    #[test]
+    fn retailer_catalog_preserves_realm_names_and_withholds_unavailable_markets() {
+        let raw = json!({
+            "markets": [{"key":"eu:cr:3686","available":false,"dataset":null,"connectedRealmId":3686}],
+            "connectedRealms":[{"id":3686,"name":"Antonidas","market":"eu:cr:3686",
+                "realms":[{"id":369,"name":"Antonidas","slug":"antonidas","locale":"deDE"}]}],
+        });
+        let data = catalog_from_value("eu", raw.clone()).unwrap();
+        let region = &data.regions["eu"];
+        assert_eq!(region.connected_realms[0].realms[0].name, "Antonidas");
+        assert!(!region.connected_realms[0].available);
+        let mut invalid = raw;
+        invalid["connectedRealms"][0]["market"] = json!("eu:cr:3691");
+        assert!(catalog_from_value("eu", invalid).is_err());
     }
-}
-
-async fn read_bounded(response: &mut reqwest::Response, limit: u64) -> Result<Vec<u8>, String> {
-    let mut data = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
-        if data.len() as u64 + chunk.len() as u64 > limit { return Err("Response too large".into()); }
-        data.extend_from_slice(&chunk);
-    }
-    Ok(data)
 }

@@ -201,6 +201,31 @@ fn merge_items(
     Ok(())
 }
 
+fn append_market(out: &mut String, market: &str, package: &Value, fields: &[(&str, &str)]) -> Result<(), String> {
+    let key = lua_string(market);
+    append_metadata(out, &format!("payload.Meta[{key}]"), &package["meta"])?;
+    for (field, source) in fields {
+        let target = format!("payload.{field}[{key}]");
+        writeln!(out, "{target}={{}}").unwrap();
+        append_rows(out, &target, object(&package[*source])?.iter())?;
+    }
+    Ok(())
+}
+
+pub(crate) fn assemble_retail(packages: &[(String, Value)]) -> Result<String, String> {
+    let mut items = BTreeMap::new();
+    let mut out = String::from(
+        "local payload = {Schema=2, Product=\"retail\", Environment=\"live\", Meta={}, Items={}, Current={}, History={}, Variants={}}\n",
+    );
+    for (market, package) in packages {
+        merge_items(&mut items, object(&package["items"])?)?;
+        append_market(&mut out, market, package, &[("Current", "current"), ("History", "history"), ("Variants", "variants")])?;
+    }
+    append_rows(&mut out, "payload.Items", items.iter())?;
+    out.push_str("MarketLensRetailData = payload\n");
+    Ok(out)
+}
+
 pub(crate) fn assemble(
     region: &str,
     modes: &Value,
@@ -219,15 +244,7 @@ pub(crate) fn assemble(
             return Err("Missing verified GameModeRecordID".into());
         }
         merge_items(&mut items, object(&package["items"])?)?;
-        let key = lua_string(market);
-        // The large exact-variant books inside Meta also need bounded Lua
-        // functions. Keep their string keys and sparse quote slots intact.
-        append_metadata(&mut out, &format!("payload.Meta[{key}]"), &package["meta"])?;
-        for (field, source) in [("Current", "current"), ("History", "history")] {
-            let target = format!("payload.{field}[{key}]");
-            writeln!(out, "{target}={{}}").unwrap();
-            append_rows(&mut out, &target, object(&package[source])?.iter())?;
-        }
+        append_market(&mut out, market, package, &[("Current", "current"), ("History", "history")])?;
     }
     append_rows(&mut out, "payload.Items", items.iter())?;
     out.push_str("MarketLensForeverData = payload\n");
@@ -238,6 +255,24 @@ pub(crate) fn assemble(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn retail_preserves_modifier_keys_and_sparse_rolling_history() {
+        let key = "r1:258929:c134:b6652.13578.13730:m9=88.28=6009:l0";
+        let market = "eu:cr:3686";
+        let value = json!({
+            "items":{"258929":{"fungible":false}},
+            "variants":{(key):{"itemID":258929,"itemLevel":null}},
+            "current":{(key):[69990000,69990000,1,1,null,{"cheapestQuantity":1}]},
+            "history":{(key):[100,null,90]},
+            "meta":{"sourceUpdatedAt":100},
+        });
+        let lua = assemble_retail(&[(market.into(), value)]).unwrap();
+        assert!(lua.contains("Product=\"retail\""));
+        assert!(lua.contains(&format!("payload.Variants[\"{market}\"]")));
+        assert!(lua.contains(&format!("rows[\"{key}\"]={{[1]=100,[3]=90,}}")));
+        assert!(lua.ends_with("MarketLensRetailData = payload\n"));
+    }
 
     #[test]
     fn sparse_history_and_numeric_keys() {

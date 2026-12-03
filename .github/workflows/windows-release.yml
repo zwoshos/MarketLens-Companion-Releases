@@ -43,6 +43,10 @@ jobs:
           $installer = $installers[0]
           $signature = Get-AuthenticodeSignature -LiteralPath $installer.FullName
           if ($signature.Status -ne 'NotSigned') { throw "Unexpected signature status $($signature.Status)." }
+          $releaseName = $installer.Name.Replace(' ', '.')
+          if ($releaseName -cne $installer.Name) {
+            $installer = Rename-Item -LiteralPath $installer.FullName -NewName $releaseName -PassThru -ErrorAction Stop
+          }
           $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash *$($installer.Name)" | Set-Content -Encoding utf8NoBOM (Join-Path $directory 'SHA256SUMS.txt')
           $inputs = [ordered]@{

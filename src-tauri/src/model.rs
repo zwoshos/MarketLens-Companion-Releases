@@ -2,22 +2,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct FeatureSettings {
-    pub current: bool,
-    pub history: bool,
-}
-
-impl Default for FeatureSettings {
-    fn default() -> Self {
-        Self {
-            current: true,
-            history: true,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledDataset {
     pub id: String,
@@ -36,7 +20,6 @@ pub struct Settings {
     pub region: String,
     pub selected_realms: Vec<u64>,
     pub include_commodities: bool,
-    pub features: FeatureSettings,
     pub auto_updates: bool,
     pub update_interval_minutes: u64,
     pub start_with_windows: bool,
@@ -75,7 +58,6 @@ impl Default for Settings {
             region: "eu".to_string(),
             selected_realms: Vec::new(),
             include_commodities: true,
-            features: FeatureSettings::default(),
             auto_updates: true,
             update_interval_minutes: 60,
             start_with_windows: true,
@@ -131,7 +113,6 @@ pub struct CatalogConnectedRealm {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogCommodity {
-    pub source_id: u64,
     pub available: bool,
     pub source_updated_at: i64,
     #[serde(default)]

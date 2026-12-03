@@ -1,8 +1,3 @@
-export type FeatureSettings = {
-  current: boolean;
-  history: boolean;
-};
-
 export type InstalledDataset = {
   id: string;
   version: number;
@@ -18,7 +13,6 @@ export type Settings = {
   region: string;
   selectedRealms: number[];
   includeCommodities: boolean;
-  features: FeatureSettings;
   autoUpdates: boolean;
   updateIntervalMinutes: number;
   startWithWindows: boolean;
@@ -34,7 +28,7 @@ export type Settings = {
 
 export type DatasetDescriptor = {
   id: string;
-  feature: 'current' | 'history';
+  feature: 'market';
   schema: number;
   version: number;
   generatedAt: number;
@@ -63,7 +57,6 @@ export type CatalogConnectedRealm = {
 };
 
 export type CatalogCommodity = {
-  sourceId: number;
   available: boolean;
   sourceUpdatedAt: number;
   datasets: DatasetDescriptor[];
