@@ -7,6 +7,11 @@ import type {
   UpdateReport,
 } from './types';
 
+export interface CompanionUpdate {
+  version: string;
+  downloadUrl: string;
+}
+
 export const backend = {
   getState: () => invoke<AppState>('get_app_state'),
   saveSettings: (settings: Settings) => invoke<AppState>('save_settings', { incoming: settings }),
@@ -16,4 +21,6 @@ export const backend = {
   fetchCatalog: (region: string) => invoke<Catalog>('fetch_catalog', { region }),
   updateNow: () => invoke<UpdateReport>('update_now'),
   openDataFolder: () => invoke<void>('open_data_folder'),
+  checkCompanionUpdate: () => invoke<CompanionUpdate | null>('check_companion_update'),
+  openCompanionDownloads: () => invoke<void>('open_companion_downloads'),
 };

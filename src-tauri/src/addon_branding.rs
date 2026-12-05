@@ -20,6 +20,15 @@ impl Branding {
     pub fn toc_lines(&self) -> String {
         format!("## Title: {}\n## IconTexture: {}\n", self.title, self.icon)
     }
+
+    pub fn fallback_icon_is_current(&self, directory: &Path) -> bool {
+        let icon = directory.join(ICON_FILE);
+        match fs::symlink_metadata(&icon) {
+            Ok(metadata) if !metadata.is_file() => false,
+            _ if self.icon != FALLBACK_ICON => true,
+            _ => fs::read(icon).ok().as_deref() == Some(ICON_BYTES),
+        }
+    }
 }
 fn field<'a>(toc: &'a str, name: &str) -> Option<&'a str> {
     toc.lines().find_map(|line| {

@@ -11,6 +11,8 @@ pub struct InstalledDataset {
     pub local_file: String,
     pub source_updated_at: i64,
     pub item_count: u64,
+    #[serde(default)]
+    pub realm_names: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,7 +61,7 @@ impl Default for Settings {
             selected_realms: Vec::new(),
             include_commodities: true,
             auto_updates: true,
-            update_interval_minutes: 60,
+            update_interval_minutes: crate::settings::MIN_UPDATE_INTERVAL_MINUTES,
             start_with_windows: true,
             notifications: false,
             launch_minimized: true,
@@ -205,9 +207,9 @@ mod tests {
         let forever = ForeverSettings::default();
 
         assert!(retail.auto_updates);
-        assert_eq!(retail.update_interval_minutes, 60);
+        assert_eq!(retail.update_interval_minutes, 5);
         assert!(forever.auto_updates);
-        assert_eq!(forever.interval_minutes, 60);
+        assert_eq!(forever.interval_minutes, 5);
         assert!(retail.start_with_windows);
         assert!(retail.launch_minimized);
         assert!(!retail.notifications);

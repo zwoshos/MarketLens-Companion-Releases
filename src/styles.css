@@ -18,6 +18,20 @@
   font-size: 12px;
 }
 
+.companion-update {
+  align-items: baseline;
+  background: var(--panel);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  justify-content: space-between;
+}
+
+.companion-update a {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .update-notice {
   display: grid;
   grid-template-rows: 1fr;
@@ -54,3 +68,19 @@
 .app-footer a:hover {
   text-decoration: underline;
 }
+
+.market-sources {
+  display: grid;
+  gap: 8px;
+  max-height: 150px;
+  margin: 0;
+  overflow: auto;
+}
+.market-sources dt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.market-sources dd { margin: 0; }
+.metrics .market-sources div { gap: 1px; min-width: 0; }

@@ -3,6 +3,8 @@ use std::{fs, io::{self, Write}, path::{Path, PathBuf}};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
+pub const MIN_UPDATE_INTERVAL_MINUTES: u64 = 5;
+
 pub fn load(app: &AppHandle) -> Result<Settings, String> {
     let path = settings_path(app)?;
     if !path.is_file() {
@@ -73,7 +75,7 @@ pub fn sanitize(settings: &mut Settings) {
 
     settings.selected_realms.sort_unstable();
     settings.selected_realms.dedup();
-    settings.update_interval_minutes = settings.update_interval_minutes.clamp(15, 1440);
+    settings.update_interval_minutes = settings.update_interval_minutes.clamp(MIN_UPDATE_INTERVAL_MINUTES, 1440);
     settings.language = match settings.language.to_ascii_lowercase().as_str() {
         "de" => "de".to_string(),
         _ => "en".to_string(),

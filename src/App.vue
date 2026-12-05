@@ -3,7 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { backend } from './api';
+import { backend, type CompanionUpdate } from './api';
 import { configuredProducts, displayPath, initialScreen, marketSelectionKey, products, selectionValid, type Product } from './setup';
 import type { Settings, Catalog, UpdateEvent, CatalogConnectedRealm } from './types';
 import logo from './assets/marketlens.png';
@@ -32,6 +32,7 @@ const errors = ref<Record<Product, string>>({retail:'',forever:''});
 const pathErrors = ref<Record<Product, string>>({retail:'',forever:''});
 const realmNotice = ref('');
 const updateNotice = ref('');
+const companionUpdate = ref<CompanionUpdate | null>(null);
 const catalog = ref<Catalog | null>(null);
 const markets = ref<Market[]>([]);
 const catalogLoading = ref<Record<Product, boolean>>({retail:false,forever:false});
@@ -52,6 +53,7 @@ const notifications = ref(false);
 let epoch = 0;
 let listeners: UnlistenFn[] = [];
 let timer: ReturnType<typeof setInterval> | undefined;
+let companionCheckTimer: ReturnType<typeof setInterval> | undefined;
 let updateNoticeTimer: ReturnType<typeof setTimeout> | undefined;
 let mounted = true;
 const configured = computed(() => configuredProducts(!!retail.value?.setupCompleted, !!forever.value?.setupCompleted));
@@ -312,14 +314,64 @@ async function openProjectWebsite() {
     fatal.value = String(error);
   }
 }
+async function checkCompanionUpdate() {
+  try {
+    const update = await backend.checkCompanionUpdate();
+    if (mounted) companionUpdate.value = update;
+  } catch {
+    // Keep the last confirmed release when the public endpoint is unavailable.
+  }
+}
+async function openCompanionDownloads() {
+  try {
+    await backend.openCompanionDownloads();
+  } catch (error) {
+    fatal.value = String(error);
+  }
+}
 const source = (p:Product) => p==='retail'?retail.value?.lastSourceUpdateAt:forever.value?.lastSourceAt;
+const retailSources = computed(() => Object.entries(retail.value?.installed ?? {}).sort(([a], [b]) => a.localeCompare(b))
+  .flatMap(([market, dataset]) => {
+    const [region, kind, realmId] = market.split(':');
+    if (kind === 'commodities') {
+      const area = region.toUpperCase();
+      return [{ market, label: tr(`${area}-Waren (regionsweit)`, `${area} commodities (region-wide)`), timestamp: dataset.sourceUpdatedAt }];
+    }
+    if (kind !== 'cr' || !realmId) return [];
+    const names = dataset.realmNames?.join(', ');
+    const kindLabel = tr('Realmverbund', 'Connected realm');
+    return [{ market, label: names ? `${kindLabel} · ${names}` : `${kindLabel} ${realmId}`, timestamp: dataset.sourceUpdatedAt }];
+  }));
 const last = (p:Product) => p==='retail'?retail.value?.lastUpdateAt:forever.value?.lastUpdateAt;
 const installed = (p:Product) => p==='retail'?!!Object.keys(retail.value?.installed??{}).length:!!forever.value?.installedFingerprint;
 const lastError = (p:Product) => errors.value[p]||(p==='retail'?retail.value?.lastError:forever.value?.lastError);
 const auto = (p:Product) => p==='retail'?retail.value?.autoUpdates:forever.value?.autoUpdates;
 const interval = (p:Product) => p==='retail'?retail.value?.updateIntervalMinutes:forever.value?.intervalMinutes;
-onMounted(async()=>{await initialize();try{listeners.push(await listen<UpdateEvent>('marketlens:update',e=>{if(['dashboard','settings'].includes(screen.value)){externalBusy.value=!['done','error'].includes(e.payload.phase);if(!busy.value&&!externalBusy.value)void refresh();}}));listeners.push(await listen('marketlens:settings-changed',()=>void refresh()));}catch(e){fatal.value=String(e);}timer=setInterval(()=>void refresh(),5000);});
-onBeforeUnmount(()=>{mounted=false;epoch++;clearUpdateNotice();listeners.forEach(fn=>fn());if(timer)clearInterval(timer);});
+onMounted(async () => {
+  void checkCompanionUpdate();
+  companionCheckTimer = setInterval(() => void checkCompanionUpdate(), 6 * 60 * 60 * 1000);
+  await initialize();
+  try {
+    listeners.push(await listen<UpdateEvent>('marketlens:update', event => {
+      if (['dashboard', 'settings'].includes(screen.value)) {
+        externalBusy.value = !['done', 'error'].includes(event.payload.phase);
+        if (!busy.value && !externalBusy.value) void refresh();
+      }
+    }));
+    listeners.push(await listen('marketlens:settings-changed', () => void refresh()));
+  } catch (error) {
+    fatal.value = String(error);
+  }
+  timer = setInterval(() => void refresh(), 5000);
+});
+onBeforeUnmount(() => {
+  mounted = false;
+  epoch++;
+  clearUpdateNotice();
+  listeners.forEach(fn => fn());
+  clearInterval(timer);
+  clearInterval(companionCheckTimer);
+});
 </script>
 
 <template>
@@ -341,6 +393,10 @@ onBeforeUnmount(()=>{mounted=false;epoch++;clearUpdateNotice();listeners.forEach
         </div>
       </div>
     </header>
+    <div v-if="companionUpdate" class="notice companion-update" role="status">
+      <p>{{tr(`Dein Companion ist veraltet. Bitte aktualisiere ihn auf Version ${companionUpdate.version}.`, `Your Companion is out of date. Update to version ${companionUpdate.version}.`)}}</p>
+      <a :href="companionUpdate.downloadUrl" draggable="false" @click.prevent="openCompanionDownloads">{{tr('Downloads öffnen', 'Open downloads')}}</a>
+    </div>
     <div v-if="fatal" role="alert" class="notice error">{{fatal}}</div>
     <section v-if="screen==='loading'" class="empty"><span class="spinner"/>{{tr('Einstellungen werden geladen…','Loading settings…')}}</section>
     <section v-else-if="screen==='error'" class="empty"><button class="primary" @click="initialize">{{tr('Erneut versuchen','Try again')}}</button></section>
@@ -352,9 +408,9 @@ onBeforeUnmount(()=>{mounted=false;epoch++;clearUpdateNotice();listeners.forEach
       <section :class="screen==='setup'?'wizard-body':'settings-body'" :inert="busy"><div v-if="screen==='setup'" class="step-caption">{{tr('Schritt','Step')}} {{step+1}} / {{steps.length}}</div>
         <template v-if="section===0"><h2>{{tr('Spielversionen auswählen','Choose game versions')}}</h2><p class="intro">{{tr('Für welche WoW-Versionen möchtest du Marktdaten erhalten? Eine oder beide Versionen sind möglich.','Which WoW versions should receive market data? Select one or both.')}}</p><div class="version-options"><label v-for="p in products" :key="p" class="version-option" :class="{selected:selected.includes(p)}"><input type="checkbox" :checked="selected.includes(p)" @change="toggleProduct(p)"/><div><strong>{{name(p)}}</strong><small>{{p==='retail'?tr('Regionsweite Waren und Connected Realms','Regional commodities and connected realms'):tr('Rulesets, Fraktionen und Blackwater','Rulesets, factions and Blackwater')}}</small></div></label></div><p class="hint">{{tr('Du kannst deine Auswahl später jederzeit ändern.','You can change your selection at any time.')}}</p></template>
         <template v-else-if="section===1"><h2>{{tr('Installationsordner','Installation folders')}}</h2><p class="intro">{{tr('Wähle die jeweiligen Live-Spielordner. Retail und Forever bleiben getrennt.','Choose the corresponding live game folders. Retail and Forever remain separate.')}}</p><section v-for="p in selected" :key="p" class="group"><div class="group-heading"><h3>{{name(p)}}</h3><span :class="paths[p]?'valid':'muted'">{{paths[p]?tr('Erkannt','Detected'):tr('Nicht ausgewählt','Not selected')}}</span></div><div class="path">{{paths[p]?displayPath(paths[p]!):(p==='retail'?'…/_retail_/':'…/_forever_/')}}</div><div class="actions"><button :disabled="detecting" @click="detectOne(p)">{{tr('Automatisch erkennen','Auto detect')}}</button><button :disabled="detecting" @click="choose(p)">{{tr('Ordner auswählen','Choose folder')}}</button></div><p v-if="pathErrors[p]" class="inline-error" role="alert">{{pathErrors[p]}}</p></section></template>
-        <template v-else-if="section===2"><h2>{{tr('Marktdaten auswählen','Choose market data')}}</h2><p class="intro">{{tr('Lege fest, welche Märkte aktualisiert werden sollen.','Select the markets to keep up to date.')}}</p><section v-if="selected.includes('retail')" class="group"><div class="group-heading"><h3>Retail</h3><button :disabled="catalogLoading.retail" @click="loadCatalog('retail')">{{tr('Katalog aktualisieren','Refresh catalog')}}</button></div><label class="setting"><span>{{tr('Region','Region')}}</span><select v-model="retail.region" :disabled="catalogLoading.retail" @change="changeRegion('retail')"><option v-if="retail.region!=='eu'" :value="retail.region" disabled>{{retail.region.toUpperCase()}}</option><option value="eu">{{tr('Europa','Europe')}}</option></select></label><p v-if="catalogLoading.retail" class="muted">{{tr('Katalog wird geladen…','Loading catalog…')}}</p><p v-if="errors.retail" class="inline-error" role="alert">{{errors.retail}}</p><template v-if="regionData"><label class="setting"><span>{{tr('Regionsweite Waren','Regional commodities')}}</span><input v-model="retail.includeCommodities" type="checkbox" :disabled="!regionData.commodities?.available&&!retail.includeCommodities"/></label><div class="setting"><span>{{tr('Connected Realms','Connected realms')}}</span><button @click="detectRealms">{{tr('Realms erkennen','Detect realms')}}</button></div><p v-if="realmNotice" class="hint">{{realmNotice}}</p><input v-model="search" class="search" :placeholder="tr('Realm suchen…','Find realm…')"/><div class="chips"><button v-for="id in retail.selectedRealms" :key="id" @click="retail.selectedRealms=retail.selectedRealms.filter(x=>x!==id)">{{realmNameById(id)}} ×</button></div><div class="realm-list"><label v-for="r in realmResults" :key="r.id" class="setting"><span>{{realmName(r)}}</span><input v-model="retail.selectedRealms" :value="r.id" type="checkbox"/></label><p v-if="!realmResults.length" class="hint">{{tr('Keine verfügbaren Realms.','No available realms.')}}</p></div><p class="hint">{{tr('Jeder Markt enthält aktuelle Preise und Historie.','Each market includes current prices and history.')}}</p></template></section>
+        <template v-else-if="section===2"><h2>{{tr('Marktdaten auswählen','Choose market data')}}</h2><p class="intro">{{tr('Lege fest, welche Märkte aktualisiert werden sollen.','Select the markets to keep up to date.')}}</p><section v-if="selected.includes('retail')" class="group"><div class="group-heading"><h3>Retail</h3><button :disabled="catalogLoading.retail" @click="loadCatalog('retail')">{{tr('Katalog aktualisieren','Refresh catalog')}}</button></div><label class="setting"><span>{{tr('Region','Region')}}</span><select v-model="retail.region" :disabled="catalogLoading.retail" @change="changeRegion('retail')"><option v-if="retail.region!=='eu' && retail.region!=='us'" :value="retail.region" disabled>{{retail.region.toUpperCase()}}</option><option value="eu">{{tr('Europa','Europe')}}</option><option value="us">{{tr('Amerika','Americas')}}</option></select></label><p v-if="catalogLoading.retail" class="muted">{{tr('Katalog wird geladen…','Loading catalog…')}}</p><p v-if="errors.retail" class="inline-error" role="alert">{{errors.retail}}</p><template v-if="regionData"><label class="setting"><span>{{tr('Regionsweite Waren','Regional commodities')}}</span><input v-model="retail.includeCommodities" type="checkbox" :disabled="!regionData.commodities?.available&&!retail.includeCommodities"/></label><div class="setting"><span>{{tr('Connected Realms','Connected realms')}}</span><button @click="detectRealms">{{tr('Realms erkennen','Detect realms')}}</button></div><p v-if="realmNotice" class="hint">{{realmNotice}}</p><input v-model="search" class="search" :placeholder="tr('Realm suchen…','Find realm…')"/><div class="chips"><button v-for="id in retail.selectedRealms" :key="id" @click="retail.selectedRealms=retail.selectedRealms.filter(x=>x!==id)">{{realmNameById(id)}} ×</button></div><div class="realm-list"><label v-for="r in realmResults" :key="r.id" class="setting"><span>{{realmName(r)}}</span><input v-model="retail.selectedRealms" :value="r.id" type="checkbox"/></label><p v-if="!realmResults.length" class="hint">{{tr('Keine verfügbaren Realms.','No available realms.')}}</p></div><p class="hint">{{tr('Jeder Markt enthält aktuelle Preise und Historie.','Each market includes current prices and history.')}}</p></template></section>
           <section v-if="selected.includes('forever')" class="group"><div class="group-heading"><h3>Forever</h3><button :disabled="catalogLoading.forever" @click="loadCatalog('forever')">{{tr('Katalog aktualisieren','Refresh catalog')}}</button></div><label class="setting"><span>{{tr('Region','Region')}}</span><select v-model="forever.region" :disabled="catalogLoading.forever" @change="changeRegion('forever')"><option value="eu">{{tr('Europa','Europe')}}</option><option value="us">{{tr('Amerika','Americas')}}</option></select></label><p v-if="catalogLoading.forever" class="muted">{{tr('Katalog wird geladen…','Loading catalog…')}}</p><p v-if="errors.forever" role="alert" class="inline-error">{{errors.forever}}</p><div class="market-grid"><label v-for="m in markets" :key="m.key" class="market-option" :class="{unavailable:!m.available}"><input v-model="forever.markets" :value="m.key" type="checkbox" :disabled="!m.available&&!forever.markets.includes(m.key)"/><span><strong>{{marketLabel(m.key)}}</strong><small>{{m.available?fmt(m.dataset?.sourceUpdatedAt):tr('Nicht verfügbar','Unavailable')}}</small></span></label></div></section><p v-if="!selected.every(p=>ready[p])" class="hint">{{tr('Wähle für jede Spielversion mindestens einen verfügbaren Datenbestand.','Select at least one available dataset for each game version.')}}</p></template>
-        <template v-else-if="section===3"><h2>{{tr('Aktualisierungen','Updates')}}</h2><p class="intro">{{screen==='setup'?tr('Lege fest, wann neue Marktdaten heruntergeladen werden sollen. Beim Abschluss werden die ausgewählten Daten erstmals installiert.','Choose when market data should be downloaded. Finishing setup installs the selected data.'):tr('Verwalte automatische Updates und das Startverhalten.','Manage automatic updates and startup behavior.')}}</p><section v-for="p in selected" :key="p" class="group"><h3>{{name(p)}}</h3><template v-if="p==='retail'"><label class="setting"><span>{{tr('Automatische Updates','Automatic updates')}}</span><input v-model="retail.autoUpdates" type="checkbox"/></label><label class="setting"><span>{{tr('Intervall','Interval')}}</span><select v-model.number="retail.updateIntervalMinutes" :disabled="!retail.autoUpdates"><option v-for="n in [15,30,60,120,240,1440]" :key="n" :value="n">{{n}} min</option></select></label></template><template v-else><label class="setting"><span>{{tr('Automatische Updates','Automatic updates')}}</span><input v-model="forever.autoUpdates" type="checkbox"/></label><label class="setting"><span>{{tr('Intervall','Interval')}}</span><select v-model.number="forever.intervalMinutes" :disabled="!forever.autoUpdates"><option v-for="n in [15,30,60,120,240,1440]" :key="n" :value="n">{{n}} min</option></select></label></template></section><section class="group"><h3>{{tr('Anwendung','Application')}}</h3><label class="setting"><span>{{tr('Mit Windows starten','Start with Windows')}}</span><input v-model="startWindows" type="checkbox"/></label><label class="setting"><span>{{tr('Minimiert starten','Start minimized')}}</span><input v-model="launchMinimized" type="checkbox" :disabled="!startWindows"/></label><label class="setting"><span>{{tr('Update-Benachrichtigungen','Update notifications')}}</span><input v-model="notifications" type="checkbox"/></label></section><label v-if="screen==='settings'" class="setting language-setting"><span>{{tr('Programmsprache','Application language')}}</span><select v-model="language"><option value="de">Deutsch</option><option value="en">English</option></select></label></template>
+        <template v-else-if="section===3"><h2>{{tr('Aktualisierungen','Updates')}}</h2><p class="intro">{{screen==='setup'?tr('Lege fest, wann neue Marktdaten heruntergeladen werden sollen. Beim Abschluss werden die ausgewählten Daten erstmals installiert.','Choose when market data should be downloaded. Finishing setup installs the selected data.'):tr('Verwalte automatische Updates und das Startverhalten.','Manage automatic updates and startup behavior.')}}</p><section v-for="p in selected" :key="p" class="group"><h3>{{name(p)}}</h3><template v-if="p==='retail'"><label class="setting"><span>{{tr('Automatische Updates','Automatic updates')}}</span><input v-model="retail.autoUpdates" type="checkbox"/></label><label class="setting"><span>{{tr('Intervall','Interval')}}</span><select v-model.number="retail.updateIntervalMinutes" :disabled="!retail.autoUpdates"><option v-for="n in [5,15,30,60,120,240,1440]" :key="n" :value="n">{{n}} min</option></select></label></template><template v-else><label class="setting"><span>{{tr('Automatische Updates','Automatic updates')}}</span><input v-model="forever.autoUpdates" type="checkbox"/></label><label class="setting"><span>{{tr('Intervall','Interval')}}</span><select v-model.number="forever.intervalMinutes" :disabled="!forever.autoUpdates"><option v-for="n in [5,15,30,60,120,240,1440]" :key="n" :value="n">{{n}} min</option></select></label></template></section><section class="group"><h3>{{tr('Anwendung','Application')}}</h3><label class="setting"><span>{{tr('Mit Windows starten','Start with Windows')}}</span><input v-model="startWindows" type="checkbox"/></label><label class="setting"><span>{{tr('Minimiert starten','Start minimized')}}</span><input v-model="launchMinimized" type="checkbox" :disabled="!startWindows"/></label><label class="setting"><span>{{tr('Update-Benachrichtigungen','Update notifications')}}</span><input v-model="notifications" type="checkbox"/></label></section><label v-if="screen==='settings'" class="setting language-setting"><span>{{tr('Programmsprache','Application language')}}</span><select v-model="language"><option value="de">Deutsch</option><option value="en">English</option></select></label></template>
         <template v-else-if="screen==='settings' && section===4">
           <h2>{{tr('Sicherheit & Diagnose', 'Security & diagnostics')}}</h2>
           <div class="group diagnostics">
@@ -378,7 +434,18 @@ onBeforeUnmount(()=>{mounted=false;epoch++;clearUpdateNotice();listeners.forEach
         </div>
         <div class="dashboard-heading"><div><h2>{{tr('Übersicht','Overview')}}</h2><p class="intro">{{tr('Deine installierten Marktdaten.','Your installed market data.')}}</p></div><div class="actions"><button class="primary" :disabled="busy||externalBusy" @click="update()">{{tr('Alle aktualisieren','Update all')}}</button></div></div>
       </div>
-      <section v-for="p in configured" :key="p" class="product-card"><div class="group-heading"><h3>{{name(p)}}</h3><span class="status" :class="lastError(p)?'bad':installed(p)?'valid':'muted'"><i/>{{lastError(p)?tr('Update fehlgeschlagen','Update failed'):installed(p)?tr('Installiert','Installed'):tr('Noch nicht installiert','Not installed yet')}}</span></div><div class="metrics"><div><small>{{tr('Datenstand','Source timestamp')}}</small><strong>{{fmt(source(p))}}</strong></div><div><small>{{tr('Letzte Aktualisierung','Last update')}}</small><strong>{{fmt(last(p))}}</strong></div><div><small>{{tr('Automatische Updates','Automatic updates')}}</small><strong>{{auto(p)?`${interval(p)} min`:tr('Aus','Off')}}</strong></div></div><div class="product-detail"><small>{{tr('Installation','Installation')}}</small><span>{{paths[p]?displayPath(paths[p]!):'—'}}</span><small>{{tr('Marktdaten','Market data')}}</small><span>{{p==='forever'?forever?.markets.map(marketLabel).join(' · '):`${retail?.region.toUpperCase()} · ${retail?.includeCommodities?tr('Waren','Commodities')+' · ':''}${retail?.selectedRealms.length??0} Connected Realms`}}</span></div><p v-if="lastError(p)" role="alert" class="notice error">{{lastError(p)}}</p><div class="actions"><button :disabled="busy||externalBusy" @click="update(p)">{{tr('Jetzt aktualisieren','Update now')}}</button><button :disabled="busy||externalBusy" @click="openFolder(p)">{{tr('Datenordner öffnen','Open data folder')}}</button></div></section></template>
+      <section v-for="p in configured" :key="p" class="product-card"><div class="group-heading"><h3>{{name(p)}}</h3><span class="status" :class="lastError(p)?'bad':installed(p)?'valid':'muted'"><i/>{{lastError(p)?tr('Update fehlgeschlagen','Update failed'):installed(p)?tr('Installiert','Installed'):tr('Noch nicht installiert','Not installed yet')}}</span></div><div class="metrics">
+        <div v-if="p==='retail' && retailSources.length">
+          <small>{{tr('Datenstand je Markt','Source timestamp by market')}}</small>
+          <dl class="market-sources">
+            <div v-for="entry in retailSources" :key="entry.market">
+              <dt :title="entry.label">{{entry.label}}</dt>
+              <dd><strong>{{fmt(entry.timestamp)}}</strong></dd>
+            </div>
+          </dl>
+        </div>
+        <div v-else><small>{{tr('Datenstand','Source timestamp')}}</small><strong>{{fmt(source(p))}}</strong></div>
+        <div><small>{{tr('Letzte Aktualisierung','Last update')}}</small><strong>{{fmt(last(p))}}</strong></div><div><small>{{tr('Automatische Updates','Automatic updates')}}</small><strong>{{auto(p)?`${interval(p)} min`:tr('Aus','Off')}}</strong></div></div><div class="product-detail"><small>{{tr('Installation','Installation')}}</small><span>{{paths[p]?displayPath(paths[p]!):'—'}}</span><small>{{tr('Marktdaten','Market data')}}</small><span>{{p==='forever'?forever?.markets.map(marketLabel).join(' · '):`${retail?.region.toUpperCase()} · ${retail?.includeCommodities?tr('Waren','Commodities')+' · ':''}${retail?.selectedRealms.length??0} Connected Realms`}}</span></div><p v-if="lastError(p)" role="alert" class="notice error">{{lastError(p)}}</p><div class="actions"><button :disabled="busy||externalBusy" @click="update(p)">{{tr('Jetzt aktualisieren','Update now')}}</button><button :disabled="busy||externalBusy" @click="openFolder(p)">{{tr('Datenordner öffnen','Open data folder')}}</button></div></section></template>
     <div v-if="busy||externalBusy" class="progress" role="status"><span class="spinner"/>{{progress||tr('Aktualisierung läuft…','Updating…')}}</div>
     <footer class="app-footer">
       <span>MarketLens Companion by <a href="https://wow-codex.de/" draggable="false" @click.prevent="openProjectWebsite">WoW Codex</a></span>

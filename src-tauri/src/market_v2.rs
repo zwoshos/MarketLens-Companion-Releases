@@ -6,6 +6,7 @@ use crate::{
 use flate2::read::GzDecoder;
 use reqwest::{redirect::Policy, Client, Url};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fs, io::Read, path::{Path, PathBuf}, time::Duration};
 use uuid::Uuid;
 
@@ -23,15 +24,12 @@ impl Product {
         }
     }
 
-    fn accepts_region(self, region: &str) -> bool {
-        match self {
-            Self::Retail => region == "eu",
-            Self::Forever => matches!(region, "eu" | "us"),
-        }
+    fn accepts_region(region: &str) -> bool {
+        matches!(region, "eu" | "us")
     }
 
     pub(crate) fn accepts_market(self, region: &str, key: &str) -> bool {
-        if !self.accepts_region(region) {
+        if !Self::accepts_region(region) {
             return false;
         }
         let parts: Vec<_> = key.split(':').collect();
@@ -90,7 +88,7 @@ async fn fetch(client: &Client, url: Url, limit: u64) -> Result<Vec<u8>, String>
 }
 
 fn endpoint(product: Product, region: &str, action: &str) -> Result<Url, String> {
-    if !product.accepts_region(region) {
+    if !Product::accepts_region(region) {
         return Err(format!("Unsupported {} region {region}", product.name()));
     }
     let mut url = Url::parse(&format!("{API_BASE_URL}/api/marketlens/{}/v2/{action}.php", product.name()))
@@ -145,6 +143,15 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     result.map_err(|e| e.to_string())
 }
 
+pub(crate) fn file_matches_sha256(path: &Path, expected: &str) -> bool {
+    if expected.len() != 64 || !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    let Ok(mut file) = fs::File::open(path) else { return false; };
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).is_ok() && format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected)
+}
+
 pub(crate) struct MarketDownload {
     pub(crate) manifest: Manifest,
     pub(crate) raw_manifest: Value,
@@ -152,12 +159,14 @@ pub(crate) struct MarketDownload {
     pub(crate) packages: Vec<(String, Value)>,
     pub(crate) reused: usize,
     pub(crate) downloaded_bytes: u64,
+    pub(crate) already_installed: bool,
     cache: PathBuf,
     used: BTreeSet<PathBuf>,
 }
 
 impl MarketDownload {
     pub(crate) fn prune_cache(&self) {
+        if self.already_installed { return; }
         for entry in fs::read_dir(&self.cache).into_iter().flatten().flatten() {
             let path = entry.path();
             if path.extension().and_then(|part| part.to_str()) == Some("gz") && !self.used.contains(&path) {
@@ -172,6 +181,7 @@ pub(crate) async fn download(
     product: Product,
     region: &str,
     markets: &[String],
+    is_installed: impl FnOnce(&MarketDownload) -> bool,
 ) -> Result<MarketDownload, String> {
     let expected: BTreeSet<_> = markets.iter().map(String::as_str).collect();
     let limit = if product == Product::Retail { 26 } else { 12 };
@@ -195,14 +205,19 @@ pub(crate) async fn download(
     if actual != expected || actual.len() != manifest.datasets.len() {
         return Err("Manifest market selection mismatch".into());
     }
+    let package_urls = manifest.datasets.iter().map(|d| package_url(product, region, d)).collect::<Result<Vec<_>, _>>()?;
 
     let mut result = MarketDownload {
         manifest, raw_manifest: raw, interface, packages: Vec::new(), reused: 0,
-        downloaded_bytes: 0, cache, used: BTreeSet::new(),
+        downloaded_bytes: 0, already_installed: false, cache, used: BTreeSet::new(),
     };
+    if is_installed(&result) {
+        result.already_installed = true;
+        result.reused = result.manifest.datasets.len();
+        return Ok(result);
+    }
     let mut total = 0u64;
-    for descriptor in &result.manifest.datasets {
-        let url = package_url(product, region, descriptor)?;
+    for (descriptor, url) in result.manifest.datasets.iter().zip(package_urls) {
         let file = result.cache.join(format!("{}.gz", descriptor.sha256));
         result.used.insert(file.clone());
         let cached = fs::symlink_metadata(&file).ok().filter(|m| m.is_file() && m.len() == descriptor.size)
@@ -398,6 +413,43 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_install_skips_work_only_while_active_retail_files_match() {
+        let (mut package, descriptor) = package();
+        package["meta"]["realmMembers"] = json!([{"id": 564, "name": "Antonidas"}]);
+        let dir = std::env::temp_dir().join(format!("marketlens-installed-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut download = MarketDownload {
+            manifest: Manifest {
+                schema: 2, region: "eu".into(), generated_at: descriptor.generated_at,
+                signature_algorithm: "Ed25519".into(), public_key: String::new(),
+                datasets: vec![descriptor.clone()], signature: String::new(),
+            },
+            raw_manifest: Value::Null, interface: 120107, packages: vec![(descriptor.id, package)],
+            reused: 0, downloaded_bytes: 0, already_installed: false,
+            cache: dir.clone(), used: BTreeSet::new(),
+        };
+        let mut installed = crate::installer::install(dir.clone(), &download, &Default::default()).unwrap();
+        installed.finish();
+        assert_eq!(installed.installed["eu:cr:3686"].realm_names, Some(vec![String::from("Antonidas")]));
+        assert!(crate::installer::is_current(&dir, &download, &installed.installed));
+
+        let mut legacy = installed.installed.clone();
+        legacy.get_mut("eu:cr:3686").unwrap().realm_names = None;
+        assert!(!crate::installer::is_current(&dir, &download, &legacy));
+        let refreshed = crate::installer::install(dir.clone(), &download, &legacy).unwrap();
+        assert!(!refreshed.changed);
+        assert!(crate::installer::is_current(&dir, &download, &refreshed.installed));
+
+        download.already_installed = true;
+        download.packages.clear();
+        let unchanged = crate::installer::install(dir.clone(), &download, &installed.installed).unwrap();
+        assert!(!unchanged.changed);
+        fs::write(dir.join(&installed.installed.values().next().unwrap().local_file), "corrupted").unwrap();
+        assert!(!crate::installer::is_current(&dir, &download, &installed.installed));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn product_and_market_contract_are_not_interchangeable() {
         let (mut value, descriptor) = package();
         assert!(validate_package(Product::Retail, "eu", &value, &descriptor).is_ok());
@@ -413,6 +465,22 @@ mod tests {
         value["market"] = json!("eu:cr:3686");
         value["meta"]["sourceUpdatedAt"] = json!(0);
         assert!(validate_package(Product::Retail, "eu", &value, &descriptor).is_err());
+    }
+
+    #[test]
+    fn retail_us_packages_use_their_own_region_and_path() {
+        let (mut value, mut descriptor) = package();
+        descriptor.id = "us:cr:3691".into();
+        descriptor.url = format!("{API_BASE_URL}/marketlens-data/retail/v2/us/us-cr-3691-3.json.gz");
+        value["region"] = json!("us");
+        value["market"] = json!("us:cr:3691");
+        value["meta"]["realmMembers"] = json!([{"id": 544, "name": "Fixture"}]);
+        assert!(validate_package(Product::Retail, "us", &value, &descriptor).is_ok());
+        assert!(package_url(Product::Retail, "us", &descriptor).is_ok());
+        assert!(package_url(Product::Retail, "eu", &descriptor).is_err());
+        assert!(validate_package(Product::Retail, "eu", &value, &descriptor).is_err());
+        let lua = crate::forever_lua::assemble_retail(&[(descriptor.id, value)]).unwrap();
+        assert!(lua.contains("realmMembers") && lua.contains("Fixture"));
     }
 
     #[test]

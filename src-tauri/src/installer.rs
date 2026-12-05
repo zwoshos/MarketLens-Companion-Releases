@@ -1,7 +1,7 @@
 use crate::{
     addon_branding,
     forever_lua::assemble_retail,
-    market_v2::{atomic_write, MarketDownload},
+    market_v2::{atomic_write, file_matches_sha256, MarketDownload},
     model::InstalledDataset,
 };
 use sha2::{Digest, Sha256};
@@ -81,6 +81,32 @@ fn owned_toc(toc: &str) -> bool {
         && files.iter().all(|f| f.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')))
 }
 
+fn toc_contents(interface: u64, branding: &addon_branding::Branding, filename: &str) -> String {
+    format!("## Interface: {interface}\n{}## Notes: Verified MarketLens Retail market data.\n## Author: MarketLens\n## X-MarketLens-Product: retail\n## X-MarketLens-Schema: 2\n{filename}\n", branding.toc_lines())
+}
+
+pub(crate) fn is_current(directory: &Path, download: &MarketDownload, installed: &HashMap<String, InstalledDataset>) -> bool {
+    let Some(stored) = installed.values().next() else { return false; };
+    let filename = &stored.local_file;
+    if !retail_data_file(filename) || installed.len() != download.manifest.datasets.len()
+        || !download.manifest.datasets.iter().all(|d| installed.get(&d.id).is_some_and(|p|
+            p.local_file == *filename && p.version == d.version && p.source_updated_at == d.source_updated_at
+                && p.remote_sha256 == d.sha256 && p.feature == d.feature && p.item_count == d.item_count
+                && (!d.id.contains(":cr:") || p.realm_names.is_some())))
+    {
+        return false;
+    }
+    let Some(parent) = directory.parent() else { return false; };
+    let branding = addon_branding::read(parent);
+    let toc = directory.join("MarketLens_Data.toc");
+    let expected_toc = toc_contents(download.interface, &branding, filename);
+    let expected_hash = &filename["RetailData_".len()..][..64];
+    fs::symlink_metadata(&toc).is_ok_and(|m| m.is_file())
+        && fs::read_to_string(toc).ok().as_deref() == Some(expected_toc.as_str())
+        && branding.fallback_icon_is_current(directory)
+        && file_matches_sha256(&directory.join(filename), expected_hash)
+}
+
 fn publish(directory: &Path, interface: u64, contents: &str) -> Result<(String, bool, Option<TocActivation>), String> {
     let toc = directory.join("MarketLens_Data.toc");
     regular_or_missing(&toc)?;
@@ -104,7 +130,7 @@ fn publish(directory: &Path, interface: u64, contents: &str) -> Result<(String, 
         }
     }
 
-    let next_toc = format!("## Interface: {interface}\n{}## Notes: Verified MarketLens Retail market data.\n## Author: MarketLens\n## X-MarketLens-Product: retail\n## X-MarketLens-Schema: 2\n{filename}\n", branding.toc_lines());
+    let next_toc = toc_contents(interface, &branding, &filename);
     let file_changed = fs::read(&file).ok().as_deref() != Some(contents.as_bytes());
     if file_changed {
         atomic_write(&file, contents.as_bytes())?;
@@ -135,6 +161,13 @@ pub(crate) fn install(
     downloaded: &MarketDownload,
     previous: &HashMap<String, InstalledDataset>,
 ) -> Result<InstallOutcome, String> {
+    if downloaded.already_installed {
+        let stored = previous.values().next().ok_or("Missing verified installation")?;
+        return Ok(InstallOutcome {
+            installed: previous.clone(), removed_count: 0, changed: false, activation: None,
+            file: directory.join(&stored.local_file),
+        });
+    }
     for descriptor in &downloaded.manifest.datasets {
         if previous.get(&descriptor.id).is_some_and(|p| {
             descriptor.source_updated_at < p.source_updated_at || descriptor.version < p.version
@@ -145,6 +178,14 @@ pub(crate) fn install(
     let contents = assemble_retail(&downloaded.packages)?;
     let (filename, changed, activation) = publish(&directory, downloaded.interface, &contents)?;
     let installed: HashMap<_, _> = downloaded.manifest.datasets.iter().map(|d| {
+        // Read names from the same verified package that supplies the prices.
+        let realm_names = d.id.contains(":cr:").then(|| downloaded.packages.iter()
+            .find(|(market, _)| market == &d.id)
+            .and_then(|(_, package)| package["meta"]["realmMembers"].as_array())
+            .into_iter().flatten()
+            .filter_map(|realm| realm["name"].as_str().map(str::trim).filter(|name| !name.is_empty()))
+            .map(str::to_owned)
+            .collect());
         (d.id.clone(), InstalledDataset {
             id: d.id.clone(),
             version: d.version,
@@ -153,6 +194,7 @@ pub(crate) fn install(
             local_file: filename.clone(),
             source_updated_at: d.source_updated_at,
             item_count: d.item_count,
+            realm_names,
         })
     }).collect();
     let removed_count = previous.keys().filter(|key| !installed.contains_key(*key)).count();

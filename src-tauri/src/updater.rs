@@ -82,7 +82,8 @@ async fn run_update_inner(app: &AppHandle) -> Result<UpdateReport, String> {
     }
     let addon_dir = wow::checked_data_addon_dir(&retail_path)?;
     let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("retail-datasets");
-    let downloaded = market_v2::download(cache, Product::Retail, &current.region, &markets).await
+    let downloaded = market_v2::download(cache, Product::Retail, &current.region, &markets,
+        |manifest| installer::is_current(&addon_dir, manifest, &current.installed)).await
         .map_err(|e| format!("Retail-Marktdaten: {e}"))?;
     let count = downloaded.manifest.datasets.len();
     let source_updated_at = downloaded.manifest.datasets.iter().map(|d| d.source_updated_at).min().ok_or("Empty Retail manifest")?;
@@ -105,7 +106,7 @@ async fn run_update_inner(app: &AppHandle) -> Result<UpdateReport, String> {
         }
         return Err(error);
     }
-    outcome.finish();
+    if !downloaded.already_installed { outcome.finish(); }
     downloaded.prune_cache();
     tray::sync(app, &persisted);
 
@@ -164,7 +165,7 @@ pub fn start_background_loop(app: AppHandle) {
 
                 let last_success = current.last_update_at.unwrap_or(0);
                 let reference = last_success.max(last_attempt);
-                let due_after = (current.update_interval_minutes.max(15) * 60) as i64;
+                let due_after = (current.update_interval_minutes.max(settings::MIN_UPDATE_INTERVAL_MINUTES) * 60) as i64;
                 if !running && chrono::Utc::now().timestamp().saturating_sub(reference) >= due_after {
                     let _ = run_update(app.clone()).await;
                 }

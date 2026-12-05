@@ -6,6 +6,7 @@ export type InstalledDataset = {
   localFile: string;
   sourceUpdatedAt: number;
   itemCount: number;
+  realmNames?: string[] | null;
 };
 
 export type Settings = {
