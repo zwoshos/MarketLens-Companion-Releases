@@ -4,27 +4,21 @@ use crate::{
     network,
     security,
     settings,
+    startup,
     tray,
     updater,
     wow,
 };
 use std::{path::PathBuf, process::Command};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
-pub fn get_app_state(app: AppHandle) -> Result<AppStatePayload, String> {
+pub async fn get_app_state(app: AppHandle) -> Result<AppStatePayload, String> {
     let mut current = settings::load(&app)?;
-    // On first launch the wizard presents defaults. Saving settings applies autostart.
-    // For existing installs, reflect changes made in Windows itself.
-    if settings::settings_path(&app)?.is_file() {
-        if let Ok(enabled) = app.autolaunch().is_enabled() {
-            if current.start_with_windows != enabled {
-                current.start_with_windows = enabled;
-                let _ = settings::save(&app, &current);
-            }
-        }
+    // Reflect changes made in Windows startup settings.
+    if let Ok(enabled) = startup::sync(None).await {
+        current.start_with_windows = enabled;
     }
     build_state(&app, current)
 }
@@ -37,7 +31,7 @@ pub fn open_project_website(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn save_settings(app: AppHandle, mut incoming: Settings) -> Result<AppStatePayload, String> {
+pub async fn save_settings(app: AppHandle, mut incoming: Settings) -> Result<AppStatePayload, String> {
     let lock = app.state::<updater::SharedState>().update_lock.clone();
     let _guard = lock.try_lock_owned().map_err(|_| "An update is running".to_string())?;
     crate::settings::sanitize(&mut incoming);
@@ -70,18 +64,8 @@ pub fn save_settings(app: AppHandle, mut incoming: Settings) -> Result<AppStateP
         return Err("Mindestens Commodities oder ein Connected Realm muss ausgewählt sein.".to_string());
     }
 
-    let autostart_enabled = app.autolaunch().is_enabled().unwrap_or(false);
-    if settings.start_with_windows != autostart_enabled {
-        if settings.start_with_windows {
-            app.autolaunch()
-                .enable()
-                .map_err(|error| format!("Windows-Autostart konnte nicht aktiviert werden: {error}"))?;
-        } else {
-            app.autolaunch()
-                .disable()
-                .map_err(|error| format!("Windows-Autostart konnte nicht deaktiviert werden: {error}"))?;
-        }
-    }
+    settings.start_with_windows = startup::sync(Some(settings.start_with_windows)).await
+        .map_err(|error| format!("Windows-Autostart konnte nicht aktualisiert werden: {error}"))?;
 
     crate::settings::save(&app, &settings)?;
     tray::sync(&app, &settings);

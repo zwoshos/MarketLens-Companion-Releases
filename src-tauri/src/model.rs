@@ -62,7 +62,7 @@ impl Default for Settings {
             include_commodities: true,
             auto_updates: true,
             update_interval_minutes: crate::settings::MIN_UPDATE_INTERVAL_MINUTES,
-            start_with_windows: true,
+            start_with_windows: false,
             notifications: false,
             launch_minimized: true,
             language,
@@ -202,7 +202,7 @@ mod tests {
     use crate::forever::ForeverSettings;
 
     #[test]
-    fn first_setup_defaults_enable_hourly_updates_and_minimized_autostart() {
+    fn first_setup_defaults_to_five_minute_updates_and_opt_in_autostart() {
         let retail = Settings::default();
         let forever = ForeverSettings::default();
 
@@ -210,7 +210,7 @@ mod tests {
         assert_eq!(retail.update_interval_minutes, 5);
         assert!(forever.auto_updates);
         assert_eq!(forever.interval_minutes, 5);
-        assert!(retail.start_with_windows);
+        assert!(!retail.start_with_windows);
         assert!(retail.launch_minimized);
         assert!(!retail.notifications);
         assert!(!retail.setup_completed);

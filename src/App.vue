@@ -3,7 +3,7 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { backend, type CompanionUpdate } from './api';
+import { backend } from './api';
 import { configuredProducts, displayPath, initialScreen, marketSelectionKey, products, selectionValid, type Product } from './setup';
 import type { Settings, Catalog, UpdateEvent, CatalogConnectedRealm } from './types';
 import logo from './assets/marketlens.png';
@@ -32,7 +32,6 @@ const errors = ref<Record<Product, string>>({retail:'',forever:''});
 const pathErrors = ref<Record<Product, string>>({retail:'',forever:''});
 const realmNotice = ref('');
 const updateNotice = ref('');
-const companionUpdate = ref<CompanionUpdate | null>(null);
 const catalog = ref<Catalog | null>(null);
 const markets = ref<Market[]>([]);
 const catalogLoading = ref<Record<Product, boolean>>({retail:false,forever:false});
@@ -53,7 +52,6 @@ const notifications = ref(false);
 let epoch = 0;
 let listeners: UnlistenFn[] = [];
 let timer: ReturnType<typeof setInterval> | undefined;
-let companionCheckTimer: ReturnType<typeof setInterval> | undefined;
 let updateNoticeTimer: ReturnType<typeof setTimeout> | undefined;
 let mounted = true;
 const configured = computed(() => configuredProducts(!!retail.value?.setupCompleted, !!forever.value?.setupCompleted));
@@ -314,21 +312,6 @@ async function openProjectWebsite() {
     fatal.value = String(error);
   }
 }
-async function checkCompanionUpdate() {
-  try {
-    const update = await backend.checkCompanionUpdate();
-    if (mounted) companionUpdate.value = update;
-  } catch {
-    // Keep the last confirmed release when the public endpoint is unavailable.
-  }
-}
-async function openCompanionDownloads() {
-  try {
-    await backend.openCompanionDownloads();
-  } catch (error) {
-    fatal.value = String(error);
-  }
-}
 const source = (p:Product) => p==='retail'?retail.value?.lastSourceUpdateAt:forever.value?.lastSourceAt;
 const retailSources = computed(() => Object.entries(retail.value?.installed ?? {}).sort(([a], [b]) => a.localeCompare(b))
   .flatMap(([market, dataset]) => {
@@ -348,8 +331,6 @@ const lastError = (p:Product) => errors.value[p]||(p==='retail'?retail.value?.la
 const auto = (p:Product) => p==='retail'?retail.value?.autoUpdates:forever.value?.autoUpdates;
 const interval = (p:Product) => p==='retail'?retail.value?.updateIntervalMinutes:forever.value?.intervalMinutes;
 onMounted(async () => {
-  void checkCompanionUpdate();
-  companionCheckTimer = setInterval(() => void checkCompanionUpdate(), 6 * 60 * 60 * 1000);
   await initialize();
   try {
     listeners.push(await listen<UpdateEvent>('marketlens:update', event => {
@@ -370,7 +351,6 @@ onBeforeUnmount(() => {
   clearUpdateNotice();
   listeners.forEach(fn => fn());
   clearInterval(timer);
-  clearInterval(companionCheckTimer);
 });
 </script>
 
@@ -393,10 +373,6 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </header>
-    <div v-if="companionUpdate" class="notice companion-update" role="status">
-      <p>{{tr(`Dein Companion ist veraltet. Bitte aktualisiere ihn auf Version ${companionUpdate.version}.`, `Your Companion is out of date. Update to version ${companionUpdate.version}.`)}}</p>
-      <a :href="companionUpdate.downloadUrl" draggable="false" @click.prevent="openCompanionDownloads">{{tr('Downloads öffnen', 'Open downloads')}}</a>
-    </div>
     <div v-if="fatal" role="alert" class="notice error">{{fatal}}</div>
     <section v-if="screen==='loading'" class="empty"><span class="spinner"/>{{tr('Einstellungen werden geladen…','Loading settings…')}}</section>
     <section v-else-if="screen==='error'" class="empty"><button class="primary" @click="initialize">{{tr('Erneut versuchen','Try again')}}</button></section>

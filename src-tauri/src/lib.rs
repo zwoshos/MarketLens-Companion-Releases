@@ -1,6 +1,5 @@
 mod addon_branding;
 pub mod commands;
-mod companion_release;
 pub mod forever;
 mod forever_lua;
 mod market_v2;
@@ -10,12 +9,12 @@ pub mod model;
 pub mod network;
 pub mod security;
 pub mod settings;
+mod startup;
 pub mod tray;
 pub mod updater;
 pub mod wow;
 
 use tauri::Manager;
-use tauri_plugin_autostart::MacosLauncher;
 
 pub fn run() {
     tauri::Builder::default()
@@ -32,15 +31,9 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
-        .plugin(tauri_plugin_autostart::init(
-            MacosLauncher::LaunchAgent,
-            Some(vec!["--hidden"]),
-        ))
         .invoke_handler(tauri::generate_handler![
             commands::get_app_state,
             commands::open_project_website,
-            companion_release::check_companion_update,
-            companion_release::open_companion_downloads,
             forever::get_forever_settings,
             forever::normalize_forever_path,
             forever::detect_forever_paths,
