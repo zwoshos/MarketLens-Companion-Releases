@@ -1,7 +1,5 @@
 # MarketLens Companion
 
-[Deutsch](#deutsch) · [Build from source](#build-from-source)
-
 MarketLens Companion is an optional Windows app for the MarketLens addon. It provides regularly refreshed auction house data for selected markets in World of Warcraft Retail and Forever.
 
 - **Retail** supports region-wide commodity markets and connected realm groups.
