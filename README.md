@@ -11,7 +11,7 @@ Companion downloads and verifies the data packages, then installs them as `Marke
 
 The Microsoft Store handles installation and app updates. [Get MarketLens Companion](https://apps.microsoft.com/detail/9MWD2LM8GGR3).
 
-Choose Retail, Forever, or both in the setup wizard. Select your local game folders and the markets you want to follow. Use MarketLens Retail 2.0.1 or later for Retail data. You can set automatic data refresh intervals independently for the two games. Setup defaults to five-minute checks. Windows autostart and notifications are optional. Use `/reload` in WoW to load updated data.
+Choose Retail, Forever, or both in the setup wizard. Select your local game folders and the markets you want to follow. You can set automatic data refresh intervals independently for the two games. Setup defaults to five-minute checks. Windows autostart and notifications are optional. Use `/reload` in WoW to load updated data.
 
 To uninstall Companion, quit it from the tray and use Windows Settings. To clear exported data, close WoW and remove `Interface/AddOns/MarketLens_Data` from the relevant game directory.
 
